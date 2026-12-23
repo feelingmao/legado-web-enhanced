@@ -79,6 +79,7 @@ import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.BG_COLOR
 import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.TEXT_ACCENT_COLOR
 import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.TEXT_COLOR
 import io.legado.app.ui.book.read.config.MoreConfigDialog
+import io.legado.app.ui.book.read.config.ReadAloudConfigDialog
 import io.legado.app.ui.book.read.config.ReadAloudDialog
 import io.legado.app.ui.book.read.config.ReadStyleDialog
 import io.legado.app.ui.book.read.config.TipConfigDialog.Companion.TIP_COLOR
@@ -344,6 +345,8 @@ class ReadBookActivity : BaseReadBookActivity(),
     override fun onResume() {
         super.onResume()
         ReadBook.readStartTime = System.currentTimeMillis()
+        binding.floatingReadAloud.onMenuStateChanged(showing = binding.readMenu.canShowMenu)
+        binding.floatingReadAloud.upStates()
         if (bookChanged) {
             bookChanged = false
             ReadBook.callBack = this
@@ -1134,7 +1137,13 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 显示朗读菜单
      */
     override fun showReadAloudDialog() {
-        showDialogFragment<ReadAloudDialog>()
+        // 朗读控制已悬浮到阅读页右侧面板，不再弹出全屏子画面
+        binding.readMenu.runMenuIn()
+    }
+
+    /** 悬浮朗读面板的"设置"入口 */
+    fun showReadAloudConfigDialog() {
+        showDialogFragment<ReadAloudConfigDialog>()
     }
 
     /**
@@ -1592,10 +1601,13 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun onMenuShow() {
         binding.readView.autoPager.pause()
+        binding.floatingReadAloud.onMenuStateChanged(showing = true)
     }
 
     override fun onMenuHide() {
         binding.readView.autoPager.resume()
+        binding.floatingReadAloud.onMenuStateChanged(showing = false)
+        binding.floatingReadAloud.upStates()
     }
 
     override fun onLayoutPageCompleted(index: Int, page: TextPage) {
@@ -1765,6 +1777,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
         }
         observeEvent<Int>(EventBus.ALOUD_STATE) {
+            binding.floatingReadAloud.upStates()
             if (it == Status.STOP || it == Status.PAUSE) {
                 ReadBook.curTextChapter?.let { textChapter ->
                     val page = textChapter.getPageByReadPos(ReadBook.durChapterPos)

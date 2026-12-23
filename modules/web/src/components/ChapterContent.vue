@@ -1,7 +1,45 @@
 <template>
+  <div v-if="!mediaType && !mediaStatus" class="tts-bar">
+    <button class="tts-btn" :class="{ playing }" @click="toggleTts">
+      {{ playing ? '■ 停止' : '▶ 听书' }}
+    </button>
+    <span v-if="ttsStatus" class="tts-status">{{ ttsStatus }}</span>
+  </div>
+  <audio ref="audioRef" @ended="onSegmentEnded" @error="onAudioError"></audio>
   <div class="title" data-chapterpos="0" ref="titleRef">{{ title }}</div>
+  <div v-if="mediaType || mediaStatus" class="media-card">
+    <div class="media-label">
+      {{ mediaType === 'video' ? '🎬 本章为视频内容' : '🎧 本章为音频内容' }}
+    </div>
+    <audio
+      v-if="mediaType === 'audio'"
+      ref="mediaPlayerRef"
+      class="media-player"
+      controls
+      preload="metadata"
+      :src="mediaSrc"
+      @ended="onMediaEnded"
+      @error="onMediaError"
+    ></audio>
+    <video
+      v-else-if="mediaType === 'video'"
+      class="media-player"
+      controls
+      preload="metadata"
+      playsinline
+      :src="mediaSrc"
+      @ended="onMediaEnded"
+      @error="onMediaError"
+    ></video>
+    <div class="media-foot">
+      <button class="media-continuous" @click="toggleContinuous">
+        {{ store.mediaContinuous ? '连续播放：开' : '连续播放：关' }}
+      </button>
+      <span v-if="mediaStatus" class="media-status">{{ mediaStatus }}</span>
+    </div>
+  </div>
   <div
-    v-for="(para, index) in contents"
+    v-for="(para, index) in visibleContents"
     :key="index"
     ref="paragraphRef"
     :data-chapterpos="chapterPos[index]"
@@ -143,7 +181,275 @@ defineExpose({
   scrollToReadedLength,
 })
 let intersectionObserver: IntersectionObserver | null = null
-const emit = defineEmits(['readedLengthChange'])
+const emit = defineEmits(['readedLengthChange', 'mediaEnded'])
+
+/* ---------------- 网页听书（内置 Edge 引擎，走 /tts 接口） ---------------- */
+// 音色可选：晓晓 / 晓辰 / 晓伊 / 云扬 / 云希 / 云健
+const TTS_VOICE = '云希'
+const TTS_SPEED = 10 // 10 为正常语速，数值越大越快
+const TTS_MAX_LEN = 700 // 单段最大字数，Bing 单次合成有上限
+
+const audioRef = ref<HTMLAudioElement>()
+const playing = ref(false)
+const ttsStatus = ref('')
+let ttsSegments: string[] = []
+let ttsIndex = 0
+let ttsStopped = false
+let ttsObjectUrl: string | null = null
+
+const htmlToText = (html: string) =>
+  html
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+\n/g, '\n')
+    .trim()
+
+const buildTtsSegments = (): string[] => {
+  const fullText = [props.title, ...props.contents]
+    .map(htmlToText)
+    .filter(text => text.length > 0)
+    .join('\n')
+  const result: string[] = []
+  let buffer = ''
+  for (const sentence of fullText.split(/(?<=[。！？；!?;])/)) {
+    if (sentence.length > TTS_MAX_LEN) {
+      if (buffer) {
+        result.push(buffer)
+        buffer = ''
+      }
+      for (let i = 0; i < sentence.length; i += TTS_MAX_LEN) {
+        result.push(sentence.slice(i, i + TTS_MAX_LEN))
+      }
+      continue
+    }
+    if (buffer.length + sentence.length > TTS_MAX_LEN) {
+      result.push(buffer)
+      buffer = ''
+    }
+    buffer += sentence
+  }
+  if (buffer.trim()) result.push(buffer)
+  return result.filter(segment => segment.trim().length > 0)
+}
+
+const releaseAudio = () => {
+  const audio = audioRef.value
+  if (audio) {
+    audio.pause()
+    audio.removeAttribute('src')
+    audio.load()
+  }
+  if (ttsObjectUrl) {
+    URL.revokeObjectURL(ttsObjectUrl)
+    ttsObjectUrl = null
+  }
+}
+
+const stopTts = () => {
+  ttsStopped = true
+  playing.value = false
+  ttsStatus.value = ''
+  releaseAudio()
+}
+
+const playNextSegment = async () => {
+  if (ttsStopped || ttsIndex >= ttsSegments.length) {
+    stopTts()
+    return
+  }
+  ttsStatus.value = `合成中 ${ttsIndex + 1}/${ttsSegments.length}`
+  try {
+    const params = new URLSearchParams({
+      voice: TTS_VOICE,
+      speed: String(TTS_SPEED),
+      text: ttsSegments[ttsIndex],
+    })
+    const response = await fetch(`/tts?${params.toString()}`)
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const contentType = response.headers.get('content-type') ?? ''
+    if (contentType.includes('json')) {
+      const payload = (await response.json()) as { errorMsg?: string }
+      throw new Error(payload.errorMsg ?? '合成失败')
+    }
+    const blob = await response.blob()
+    if (ttsStopped) return
+    if (ttsObjectUrl) URL.revokeObjectURL(ttsObjectUrl)
+    ttsObjectUrl = URL.createObjectURL(blob)
+    const audio = audioRef.value
+    if (!audio) return
+    audio.src = ttsObjectUrl
+    await audio.play()
+    ttsStatus.value = `播放中 ${ttsIndex + 1}/${ttsSegments.length}`
+  } catch (e) {
+    ttsStatus.value = `失败：${(e as Error).message}`
+    playing.value = false
+  }
+}
+
+const onSegmentEnded = () => {
+  ttsIndex += 1
+  void playNextSegment()
+}
+
+const onAudioError = () => {
+  if (!playing.value) return
+  ttsStatus.value = '音频播放失败'
+  playing.value = false
+}
+
+const toggleTts = () => {
+  if (playing.value) {
+    stopTts()
+    return
+  }
+  ttsSegments = buildTtsSegments()
+  if (ttsSegments.length === 0) return
+  ttsIndex = 0
+  ttsStopped = false
+  playing.value = true
+  void playNextSegment()
+}
+/* -------------------------------------------------------------------------- */
+
+/* ---------------- 音视频章节（地址由后端 /getMediaUrl 解析，播放走 /media 代理） ---------------- */
+const AUDIO_EXT_PATTERN = /\.(mp3|m4a|aac|wav|flac|ogg|opus)(\?|#|$)/i
+const VIDEO_EXT_PATTERN = /\.(mp4|webm|mkv|mov|m4v)(\?|#|$)/i
+const HLS_EXT_PATTERN = /\.m3u8(\?|#|$)/i
+const BOOK_TYPE_AUDIO = 32 // 与常量 BookType.audio 保持一致
+const BOOK_TYPE_VIDEO = 4 // 与常量 BookType.video 保持一致
+
+const mediaType = ref<'audio' | 'video' | ''>('')
+const mediaUrl = ref('')
+const mediaSrc = ref('')
+const mediaStatus = ref('')
+let mediaFallbackTried = false
+let mediaReqId = 0
+
+const applyMedia = (type: 'audio' | 'video', url: string) => {
+  mediaType.value = type
+  mediaUrl.value = url
+  mediaSrc.value = API.getProxyMediaUrl(bookUrl.value, url)
+  mediaFallbackTried = false
+}
+
+const clearMedia = () => {
+  mediaType.value = ''
+  mediaUrl.value = ''
+  mediaSrc.value = ''
+  mediaFallbackTried = false
+}
+
+// 后端解析不出来时，退回"正文里能直接认出媒体链接"的兜底判断
+const guessMediaFromContent = (): { type: 'audio' | 'video'; url: string } | null => {
+  const raw = props.contents.join('\n').trim()
+  if (!raw) return null
+  const urls = raw.match(/https?:\/\/[^\s<>"')]+/gi)
+  if (!urls) return null
+  const bookType = Number(
+    (store.readingBook as unknown as { type?: number })?.type ?? 0,
+  )
+  if ((bookType & BOOK_TYPE_AUDIO) === BOOK_TYPE_AUDIO) {
+    return { type: 'audio', url: urls[0] }
+  }
+  if ((bookType & BOOK_TYPE_VIDEO) === BOOK_TYPE_VIDEO) {
+    return { type: 'video', url: urls[0] }
+  }
+  const video = urls.find(url => VIDEO_EXT_PATTERN.test(url))
+  if (video) return { type: 'video', url: video }
+  const audio = urls.find(url => AUDIO_EXT_PATTERN.test(url))
+  if (audio) return { type: 'audio', url: audio }
+  return null
+}
+
+const loadMedia = async () => {
+  const reqId = ++mediaReqId
+  clearMedia()
+  mediaStatus.value = ''
+  try {
+    const { data } = await API.getMediaUrl(bookUrl.value, props.chapterIndex)
+    if (reqId !== mediaReqId) return
+    if (data.isSuccess && data.data?.url) {
+      const { type, url } = data.data
+      if (HLS_EXT_PATTERN.test(url)) {
+        mediaStatus.value = '该章节是 m3u8 流媒体，网页端暂不支持'
+        return
+      }
+      applyMedia(type, url)
+      return
+    }
+  } catch {
+    // 后端不可用时继续走兜底判断
+  }
+  if (reqId !== mediaReqId) return
+  const guessed = guessMediaFromContent()
+  if (guessed) applyMedia(guessed.type, guessed.url)
+}
+
+watch(
+  [() => props.chapterIndex, () => props.contents],
+  () => {
+    void loadMedia()
+  },
+  { immediate: true },
+)
+
+// 代理失败（源站不认代理的 header）时退回浏览器直连再试一次
+const onMediaError = () => {
+  if (!mediaUrl.value) return
+  if (!mediaFallbackTried && mediaSrc.value !== mediaUrl.value) {
+    mediaFallbackTried = true
+    mediaSrc.value = mediaUrl.value
+    mediaStatus.value = '代理失败，已切换为直连'
+    return
+  }
+  mediaStatus.value = '加载失败：可能是防盗链限制或链接已失效'
+}
+
+const visibleContents = computed(() => {
+  const url = mediaUrl.value
+  if (!url) return props.contents
+  return props.contents
+    .map(para => para.replace(url, ''))
+    .filter(para => htmlToText(para).length > 0)
+})
+
+/* ---- 连续播放：本章播完自动进下一章 ---- */
+const mediaPlayerRef = ref<HTMLAudioElement>()
+
+const toggleContinuous = () => {
+  store.mediaContinuous = !store.mediaContinuous
+  try {
+    localStorage.setItem('media_continuous', store.mediaContinuous ? '1' : '0')
+  } catch {
+    // 隐私模式下 localStorage 可能不可用，忽略
+  }
+  mediaStatus.value = store.mediaContinuous ? '' : '本章播完将停止'
+}
+
+const onMediaEnded = () => {
+  if (!store.mediaContinuous) return
+  emit('mediaEnded', props.chapterIndex)
+}
+
+// 连续播放链：切到下一章后，新播放器自动起播（只在这一条链里生效，手动翻章不会自动响）
+watch(mediaSrc, async src => {
+  if (!src || !store.mediaPendingAutoplay) return
+  store.mediaPendingAutoplay = false
+  await nextTick()
+  const player = mediaPlayerRef.value
+  if (!player) return
+  try {
+    await player.play()
+    mediaStatus.value = ''
+  } catch {
+    mediaStatus.value = '浏览器拦截了自动播放，请手动点一下播放'
+  }
+})
+/* -------------------------------------------------------------------------- */
+
 onMounted(() => {
   intersectionObserver = new IntersectionObserver(
     entries => {
@@ -162,12 +468,13 @@ onMounted(() => {
     },
   )
   intersectionObserver.observe(titleRef.value!)
-  paragraphRef.value!.forEach(element => {
+  paragraphRef.value?.forEach(element => {
     intersectionObserver!.observe(element)
   })
 })
 
 onUnmounted(() => {
+  stopTts()
   intersectionObserver?.disconnect()
   intersectionObserver = null
 })
@@ -200,5 +507,84 @@ p {
 .full {
   display: block;
   width: 100%;
+}
+
+.tts-bar {
+  position: fixed;
+  right: 16px;
+  bottom: 88px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tts-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 8px 16px;
+  font-size: 14px;
+  color: #fff;
+  background: rgba(64, 128, 255, 0.9);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  cursor: pointer !important;
+
+  &.playing {
+    background: rgba(255, 96, 96, 0.9);
+  }
+}
+
+.tts-status {
+  font-size: 12px;
+  color: #666;
+  background: rgba(255, 255, 255, 0.85);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+
+.media-card {
+  margin: 16px 0 24px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(64, 128, 255, 0.08);
+  border: 1px solid rgba(64, 128, 255, 0.2);
+}
+
+.media-label {
+  font-size: 13px;
+  color: #407fff;
+  margin-bottom: 10px;
+}
+
+.media-player {
+  width: 100%;
+  display: block;
+}
+
+.media-status {
+  font-size: 12px;
+  color: #d9534f;
+}
+
+.media-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.media-continuous {
+  border: 1px solid rgba(64, 128, 255, 0.45);
+  background: rgba(255, 255, 255, 0.9);
+  color: #407fff;
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  cursor: pointer !important;
+  white-space: nowrap;
+
+  &:hover {
+    background: rgba(64, 128, 255, 0.12);
+  }
 }
 </style>

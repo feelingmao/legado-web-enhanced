@@ -21,7 +21,12 @@ static def releaseTime() {
 
 def name = "legado"
 def version = "3." + releaseTime()
-def gitCommits = Integer.parseInt('git rev-list HEAD --count'.execute().text.trim())
+def gitCommits
+try {
+    gitCommits = 'git rev-list HEAD --count'.execute(null, project.rootDir).text.trim().toInteger()
+} catch (Exception ignored) {
+    gitCommits = 0
+}
 
 android {
     compileSdk = compile_sdk_version

@@ -43,6 +43,13 @@ export const useBookStore = defineStore('book', {
       config: default_config,
       miniInterface: false,
       readSettingsVisible: false,
+      // 有声书连续播放：本章播完自动进下一章并接着播
+      mediaContinuous:
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem('media_continuous') !== '0'
+          : true,
+      // 切章后新播放器是否自动起播（只在连续播放链里置位）
+      mediaPendingAutoplay: false,
     }
   },
   getters: {

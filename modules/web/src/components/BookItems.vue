@@ -7,6 +7,14 @@
         :key="book.bookUrl"
         @click="handleClick(book)"
       >
+        <button
+          v-if="!isSearch"
+          class="remove-btn"
+          title="从书架移除"
+          @click.stop="handleRemove(book)"
+        >
+          ×
+        </button>
         <div class="cover-img">
           <img
             class="cover"
@@ -60,8 +68,9 @@ const props = defineProps<{
   isSearch: boolean
 }>()
 
-const emit = defineEmits(['bookClick'])
+const emit = defineEmits(['bookClick', 'removeBook'])
 const handleClick = (book: Book | SeachBook) => emit('bookClick', book)
+const handleRemove = (book: Book | SeachBook) => emit('removeBook', book)
 const getCover = ({ bookUrl, coverUrl }: Book | SeachBook) => {
   if (coverUrl === undefined) return API.getProxyCoverUrl(bookUrl)
   return isLegadoUrl(coverUrl) ? API.getProxyCoverUrl(coverUrl) : coverUrl
@@ -87,6 +96,7 @@ const subJustify = computed(() =>
     grid-gap: 10px;
 
     .book {
+      position: relative;
       user-select: none;
       display: flex;
       cursor: pointer;
@@ -167,6 +177,35 @@ const subJustify = computed(() =>
       background: rgba(0, 0, 0, 0.1);
       transition-duration: 0.5s;
     }
+
+    /* 从书架移除：鼠标悬停时显示，移动端常显淡色 */
+    .remove-btn {
+      position: absolute;
+      top: 4px;
+      right: 6px;
+      width: 24px;
+      height: 24px;
+      line-height: 20px;
+      padding: 0;
+      border: none;
+      border-radius: 50%;
+      background: transparent;
+      color: #b0b4ba;
+      font-size: 20px;
+      cursor: pointer;
+      opacity: 0;
+      transition: opacity 0.2s, color 0.2s;
+      z-index: 2;
+    }
+
+    .book:hover .remove-btn {
+      opacity: 1;
+    }
+
+    .remove-btn:hover {
+      color: #f56c6c;
+      background: rgba(245, 108, 108, 0.12);
+    }
   }
 
   .wrapper:last-child {
@@ -189,6 +228,13 @@ const subJustify = computed(() =>
         width: 100%;
         margin-bottom: 0;
         padding: 10px 20px;
+
+        /* 手机上没有 hover，删除按钮常显 */
+        .remove-btn {
+          opacity: 0.55;
+          top: 6px;
+          right: 8px;
+        }
       }
     }
   }

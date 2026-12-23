@@ -45,7 +45,7 @@ import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -96,7 +96,15 @@ class HttpReadAloudService : BaseReadAloudService(),
     private var playIndexJob: Job? = null
     private var downloadErrorNo: Int = 0
     private var playErrorNo = 0
+    private var edgeTtsDisabledToastShown = false
     private val downloadTaskActiveLock = Mutex()
+    /** 连续使用静默占位的段数；达到 MAX_SILENT_FALLBACK 即停下并报错，避免 TTS 不可用时无声跳完整章 */
+    private var consecutiveSilentNo = 0
+    private val MAX_SILENT_FALLBACK = 3
+    /** silent_sound 长度（字节）。tts 目录/缓存中该长度的文件即 TTS 不可用时写入的静默占位，重播时应删除重下 */
+    private val silentSoundLength by lazy { resources.openRawResource(R.raw.silent_sound).use { it.readBytes().size.toLong() } }
+    /** 发生过熔断后标记，下次 play() 时清除旧静默占位（tts 文件/流式缓存），使 TTS 恢复后能重新下载出真音频 */
+    private var needClearStaleSilent = false
 
     override fun onCreate() {
         super.onCreate()
@@ -115,8 +123,11 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     override fun play() {
         pageChanged = false
+        edgeTtsDisabledToastShown = false
+        consecutiveSilentNo = 0
         exoPlayer.stop()
         if (!requestFocus()) return
+        clearStaleSilentFiles()
         if (contentList.isEmpty()) {
             AppLog.putDebug("朗读列表为空")
             ReadBook.readAloud()
@@ -165,19 +176,35 @@ class HttpReadAloudService : BaseReadAloudService(),
                         AppLog.put("阅读段落内容为空，使用无声音频代替。\n朗读文本：$text")
                         createSilentSound(fileName)
                     } else if (!hasSpeakFile(fileName)) {
+                        var gotAudio = false
                         runCatching {
                             val inputStream = getSpeakStream(httpTts, speakText)
                             if (inputStream != null) {
                                 createSpeakFile(fileName, inputStream)
+                                gotAudio = true
                             } else {
                                 createSilentSound(fileName)
                             }
                         }.onFailure {
                             when (it) {
                                 is CancellationException -> Unit
-                                else -> pauseReadAloud()
+                                else -> {
+                                    AppLog.put("朗读下载音频出错，已暂停\n$it", it)
+                                    pauseReadAloud()
+                                }
                             }
                             return@execute
+                        }
+                        if (gotAudio) {
+                            consecutiveSilentNo = 0
+                        } else {
+                            // 取不到音频（TTS 服务未开/网络不可用/edge 开关关）：连续 N 段后熔断停止并报错，
+                            // 不再静默跳完整章；标记清旧静默，TTS 恢复后下次播放自动重下出真音频
+                            consecutiveSilentNo++
+                            if (consecutiveSilentNo >= MAX_SILENT_FALLBACK) {
+                                onSilentCircuitBreak()
+                                return@execute
+                            }
                         }
                     }
                     val file = getSpeakFileAsMd5(fileName)
@@ -300,7 +327,18 @@ class HttpReadAloudService : BaseReadAloudService(),
                             else -> pauseReadAloud()
                         }
                     }.getOrThrow()
-                } ?: resources.openRawResource(R.raw.silent_sound)
+                } ?: if (speakText.isEmpty()) {
+                    // 空段落合法静默，不计入熔断
+                    resources.openRawResource(R.raw.silent_sound)
+                } else {
+                    // 流式模式取不到音频：静默占位 + 连续计数，达到上限熔断停止并报错，
+                    // 避免 TTS 不可用时一路无声跳章
+                    consecutiveSilentNo++
+                    if (consecutiveSilentNo >= MAX_SILENT_FALLBACK) {
+                        onSilentCircuitBreak()
+                    }
+                    resources.openRawResource(R.raw.silent_sound)
+                }
             }
         }
         val factory = CacheDataSource.Factory()
@@ -332,11 +370,33 @@ class HttpReadAloudService : BaseReadAloudService(),
             try {
                 // 内置 Edge TTS：url 以 "edge://" 开头时走引擎内合成，App 内直连微软，无需外部服务
                 if (httpTts.url.startsWith("edge://", ignoreCase = true)) {
-                    val audio = withContext(Dispatchers.IO) {
-                        EdgeTtsEngine.synthesize(httpTts.url, speakText, speechRate)
+                    if (!AppConfig.edgeTtsEnabled) {
+                        if (!edgeTtsDisabledToastShown) {
+                            edgeTtsDisabledToastShown = true
+                            toastOnUi(R.string.edge_tts_disabled_toast)
+                        }
+                        pauseReadAloud()
+                        return null
                     }
-                    downloadErrorNo = 0
-                    return audio.inputStream()
+                    // edge 合成偶发失败（网络/403/时钟偏移，引擎内部已重试3次）：
+                    // 放弃该段——直接 return null，调用方自动 fallback 到 R.raw.silent_sound 静默占位，
+                    // 继续朗读后续段落。不中断整个下载任务、不对同段 while(true) 无限重试，
+                    // 从根本上消除"快速跳段、整段无声"
+                    try {
+                        val audio = withContext(Dispatchers.IO) {
+                            EdgeTtsEngine.synthesize(httpTts.url, speakText, speechRate)
+                        }
+                        // 畸形/过小音频（错误页被存成mp3等）会导致 ExoPlayer 解码失败→快速跳段，当失败处理
+                        if (audio.size < 2048) {
+                            AppLog.put("内置Edge TTS 返回音频过小(${audio.size}字节)，本段用静默占位")
+                            return null
+                        }
+                        downloadErrorNo = 0
+                        return audio.inputStream()
+                    } catch (e: NoStackTraceException) {
+                        AppLog.put("内置Edge TTS 合成失败，本段使用静默占位并继续朗读\n${e.localizedMessage}", e)
+                        return null
+                    }
                 }
                 val analyzeUrl = AnalyzeUrl(
                     httpTts.url,
@@ -437,6 +497,45 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun createSilentSound(fileName: String) {
         val file = createSpeakFile(fileName)
         file.writeBytes(resources.openRawResource(R.raw.silent_sound).readBytes())
+    }
+
+    /**
+     * 清除历史静默占位：TTS 不可用时写下的静默文件/缓存项不能永久复用，
+     * 否则 TTS 服务恢复后 [hasSpeakFile]/缓存命中仍返回静默文件，导致"开了服务也没声音"
+     */
+    private fun clearStaleSilentFiles() {
+        FileUtils.listDirsAndFiles(ttsFolderPath)?.forEach { f ->
+            if (f.isFile && f.length() == silentSoundLength) {
+                FileUtils.delete(f)
+            }
+        }
+        if (needClearStaleSilent && AppConfig.streamReadAloudAudio) {
+            // 流式模式：清空 ExoPlayer 缓存全部条目（含静默占位），TTS 恢复后重新下载真音频
+            kotlin.runCatching {
+                cache.getKeys().forEach { key -> cache.removeResource(key) }
+            }
+        }
+        needClearStaleSilent = false
+    }
+
+    /**
+     * 连续 [MAX_SILENT_FALLBACK] 段取不到音频（TTS 服务未开/网络不可用/edge 开关关闭）时：
+     * 停止播放并 toast 报错，不再静默跳完整章；标记 [needClearStaleSilent]，
+     * 下次播放时清除静默占位重新下载，使 TTS 恢复后自动出声音
+     */
+    private fun onSilentCircuitBreak() {
+        consecutiveSilentNo = 0
+        needClearStaleSilent = true
+        pageChanged = true
+        val isEdge = ReadAloud.httpTTS?.url?.startsWith("edge://", ignoreCase = true) == true
+        val reason = when {
+            isEdge && !AppConfig.edgeTtsEnabled -> "内置 Edge TTS 已关闭（朗读设置中可开启）"
+            isEdge -> "内置 Edge TTS 暂不可用（请检查网络）"
+            else -> "TTS 服务暂不可用（请检查 TTS 服务/网络）"
+        }
+        toastOnUi("连续 ${MAX_SILENT_FALLBACK} 段获取音频失败，朗读已暂停：$reason")
+        AppLog.put("朗读熔断：连续${MAX_SILENT_FALLBACK}段获取音频失败（$reason）")
+        pauseReadAloud()
     }
 
     private fun hasSpeakFile(name: String): Boolean {

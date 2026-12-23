@@ -1,7 +1,7 @@
 package io.legado.app.model.tts
 
 import io.legado.app.exception.NoStackTraceException
-import io.legado.app.help.http.okHttpClient
+import android.util.Log
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -10,6 +10,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -27,8 +28,12 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
  */
 object EdgeTtsEngine {
 
-    // 复用全局 client（已配好连接池/拦截器）
-    private val okClient = okHttpClient
+    // 自建干净 client：不挂 legado 全局拦截器（其强制注入的 Connection:Keep-Alive 会破坏 WebSocket 的 101 升级握手）。
+    // WebSocket 升级要求 Connection:Upgrade，被 Keep-Alive 覆盖后微软会拒接 → onFailure。
+    private val okClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .build()
 
     // edge-tts 7.x 的协议常量（与 constants.py 对齐）
     private const val CHROMIUM_FULL = "143.0.3650.75"
@@ -100,8 +105,9 @@ object EdgeTtsEngine {
         return sb.toString()
     }
 
-    private fun rfc2616Date(skewSec: Double): String {
-        val sdf = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
+    /** 与 edge-tts Python 原文 date_to_string() 完全一致的微软时间戳格式（注意：无逗号、4位年、GMT+0000 尾巴） */
+    private fun edgeTs(skewSec: Double): String {
+        val sdf = SimpleDateFormat("EEE dd MMM yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'", Locale.US)
         sdf.timeZone = TimeZone.getTimeZone("UTC")
         val epochMs = ((System.currentTimeMillis() / 1000.0 + skewSec).toLong()) * 1000L
         return sdf.format(java.util.Date(epochMs))
@@ -110,11 +116,13 @@ object EdgeTtsEngine {
     private fun wsSynthesize(voiceId: String, text: String, ratePct: String): ByteArray {
         // Python connect_id(): uuid4().hex，无连字符
         val connId = UUID.randomUUID().toString().replace("-", "")
-        val ts = rfc2616Date(clockSkewSec)
+        val ts = edgeTs(clockSkewSec)
         val muid = muid()
         val gec = EdgeGec.generateSecMsGecV2(System.currentTimeMillis() / 1000.0 + clockSkewSec)
 
-        val wsUrl = "wss://$BASE/edge/v1?TrustedClientToken=${EdgeGec.TOKEN}" +
+        // OkHttp newWebSocket 要求 https 的 HttpUrl（内部自动做 101 升级）；
+        // 写成 wss:// 会让 toHttpUrl() 解析为 null 并抛 "Expected URL scheme http/https"。
+        val wsUrl = "https://$BASE/edge/v1?TrustedClientToken=${EdgeGec.TOKEN}" +
                 "&ConnectionId=$connId" +
                 "&Sec-MS-GEC=$gec" +
                 "&Sec-MS-GEC-Version=$GEC_VERSION"
@@ -157,7 +165,8 @@ object EdgeTtsEngine {
 
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
                 if (bytes.size < 2) return
-                val headerLength = ((bytes.getByte(0).toInt() and 0xFF) shl 8) or (bytes.getByte(1).toInt() and 0xFF)
+                val head = bytes.toByteArray()
+                val headerLength = ((head[0].toInt() and 0xFF) shl 8) or (head[1].toInt() and 0xFF)
                 // Python get_headers_and_data: payload = 整帧[headerLength + 2:]（offset 从帧起算）
                 if (headerLength + 2 > bytes.size) return
                 val payload = bytes.substring(headerLength + 2).toByteArray()
@@ -170,6 +179,7 @@ object EdgeTtsEngine {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                Log.e("EdgeTts", "WS onFailure: ${t.message} httpCode=${response?.code}", t)
                 err.set(true); done.countDown()
             }
 

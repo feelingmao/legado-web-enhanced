@@ -87,6 +87,20 @@ const getBookContent = (
       chapterIndex,
   )
 
+/**
+ * 音视频章节的播放地址（后端按 App 内同样规则解析）
+ */
+const getMediaUrl = (
+  /** @type {string} */ bookUrl: string,
+  /** @type {number} */ chapterIndex: number,
+) =>
+  ajax.get<LeagdoApiResponse<{ type: 'audio' | 'video'; url: string }>>(
+    'getMediaUrl?url=' +
+      encodeURIComponent(bookUrl) +
+      '&index=' +
+      chapterIndex,
+  )
+
 // webSocket
 const search = (
   searchKey: string,
@@ -203,6 +217,22 @@ const getProxyImageUrl = (
   ).toString()
 }
 
+/**
+ * 音视频直链代理地址（支持 Range 拖动，带书源请求头绕过防盗链）
+ * @param {string} bookUrl
+ * @param {string} src
+ */
+const getProxyMediaUrl = (bookUrl: string, src: string) => {
+  if (src.startsWith(legado_http_entry_point)) return src
+  return new URL(
+    'media?path=' +
+      encodeURIComponent(src) +
+      '&url=' +
+      encodeURIComponent(bookUrl),
+    legado_http_entry_point,
+  ).toString()
+}
+
 export default {
   getReadConfig,
   saveReadConfig,
@@ -211,6 +241,7 @@ export default {
   getBookShelf,
   getChapterList,
   getBookContent,
+  getMediaUrl,
   search,
   saveBook,
   deleteBook,
@@ -223,4 +254,5 @@ export default {
 
   getProxyCoverUrl,
   getProxyImageUrl,
+  getProxyMediaUrl,
 }

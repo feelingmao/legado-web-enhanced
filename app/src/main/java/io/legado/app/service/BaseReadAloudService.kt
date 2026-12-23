@@ -293,6 +293,7 @@ abstract class BaseReadAloudService : BaseService(),
 
     @CallSuper
     open fun pauseReadAloud(abandonFocus: Boolean = true) {
+        AppLog.putDebug("朗读暂停(abandonFocus=$abandonFocus)\n" + Throwable("pauseReadAloud-callstack").stackTraceToString())
         if (useWakeLock) {
             wakeLock.release()
             wifiLock?.release()
@@ -566,7 +567,10 @@ abstract class BaseReadAloudService : BaseService(),
 
             AudioManager.AUDIOFOCUS_LOSS -> {
                 AppLog.put("音频焦点丢失,暂停朗读")
-                pauseReadAloud()
+                // 永久丢失焦点（滚动音效/翻页/其他应用抢焦点）时，标记焦点回来后自动恢复，
+                // 避免朗读被永久暂停、必须手动点播放才继续（修复"播放中滑动文章会暂停"）
+                needResumeOnAudioFocusGain = true
+                pauseReadAloud(abandonFocus = false)
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {

@@ -574,6 +574,9 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     val streamReadAloudAudio get() = appCtx.getPrefBoolean(PreferKey.streamReadAloudAudio, false)
 
+    /** 内置 Edge TTS 总开关，默认开启（装包后即可直接朗读 edge 音色出声） */
+    val edgeTtsEnabled get() = appCtx.getPrefBoolean(PreferKey.edgeTtsEnabled, true)
+
     val doublePageHorizontal: String?
         get() = appCtx.getPrefString(PreferKey.doublePageHorizontal)
 

@@ -43,6 +43,11 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
+    <io.legado.app.ui.book.read.FloatingReadAloudView
+        android:id="@+id/floating_read_aloud"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
     <View
         android:id="@+id/navigation_bar"
         android:layout_width="match_parent"

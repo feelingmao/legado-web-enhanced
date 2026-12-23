@@ -72,6 +72,7 @@
       <book-items
         :books="books"
         @bookClick="handleBookClick"
+        @removeBook="handleRemoveBook"
         :isSearch="isSearching"
       ></book-items>
     </div>
@@ -222,6 +223,34 @@ const setLegadoRetmoteUrl = () => {
       },
     },
   )
+}
+
+// 从书架移除书籍：只删书架记录和目录，不动书源
+const handleRemoveBook = async (book: SeachBook | Book) => {
+  try {
+    await ElMessageBox.confirm(`确定从书架移除《${book.name}》吗？`, '移除书籍', {
+      confirmButtonText: '移除',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+  } catch {
+    return // 用户取消
+  }
+  try {
+    const { data } = await API.deleteBook(book as Book)
+    if (!data.isSuccess) {
+      ElMessage.error(data.errorMsg || '移除失败')
+      return
+    }
+    // 先本地剔除保证界面即时反馈，再重新拉一次书架与服务端对齐
+    books.value = (books.value as Book[]).filter(
+      item => item.bookUrl !== book.bookUrl,
+    )
+    await store.loadBookShelf()
+    ElMessage.success('已从书架移除')
+  } catch (e) {
+    ElMessage.error('移除失败：' + (e as Error).message)
+  }
 }
 
 const router = useRouter()

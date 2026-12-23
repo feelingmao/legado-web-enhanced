@@ -13,12 +13,15 @@ import io.legado.app.help.AppWebDav
 import io.legado.app.help.CacheManager
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ContentProcessor
+import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isVideo
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.model.BookCover
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.ReadBook
+import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.GSON
@@ -216,6 +219,71 @@ object BookController {
                 }
             }
             returnData.setData(content)
+        } catch (e: Exception) {
+            returnData.setErrorMsg(e.stackTraceStr)
+        }
+        return returnData
+    }
+
+    private val urlOnlyPattern = Regex("^https?://\\S+$")
+    private val videoExtPattern =
+        Regex("\\.(mp4|webm|mkv|mov|m4v)(\\?|#|$)", RegexOption.IGNORE_CASE)
+
+    /**
+     * 获取音视频章节的播放地址，逻辑与 App 内一致：
+     * - 有声书：章节正文本身就是播放地址
+     * - 视频书：正文给出地址后，再按书源 URL 规则解析出真实播放地址
+     */
+    fun getMediaUrl(parameters: Map<String, List<String>>): ReturnData {
+        val returnData = ReturnData()
+        val bookUrl = parameters["url"]?.firstOrNull()
+        val index = parameters["index"]?.firstOrNull()?.toIntOrNull()
+        if (bookUrl.isNullOrEmpty()) return returnData.setErrorMsg("参数url不能为空")
+        if (index == null) return returnData.setErrorMsg("参数index不能为空")
+        val book = appDb.bookDao.getBook(bookUrl)
+            ?: return returnData.setErrorMsg("未找到书籍")
+        val chapter = appDb.bookChapterDao.getChapter(bookUrl, index)
+            ?: return returnData.setErrorMsg("未找到章节")
+        var isAudio = book.isAudio
+        var isVideo = book.isVideo
+        if (!isAudio && !isVideo) {
+            // 容错：部分音视频书源没给书籍标类型，用已缓存的正文判断，只有"整段就是一条链接"才认
+            val cached = BookHelp.getContent(book, chapter)?.trim()
+            if (cached != null && urlOnlyPattern.matches(cached)) {
+                isVideo = videoExtPattern.containsMatchIn(cached)
+                isAudio = !isVideo
+            } else {
+                return returnData.setErrorMsg("不是音视频类型的书籍")
+            }
+        }
+        val bookSource = appDb.bookSourceDao.getBookSource(book.origin)
+            ?: return returnData.setErrorMsg("未找到书源")
+        try {
+            val raw = runBlocking { WebBook.getContentAwait(bookSource, book, chapter) }.trim()
+            when {
+                raw.isEmpty() -> returnData.setErrorMsg("正文为空")
+                raw.startsWith("<") -> returnData.setErrorMsg("内嵌 mpd/dash 文本，网页端暂不支持")
+                else -> {
+                    val playUrl = if (isAudio) {
+                        raw
+                    } else {
+                        runBlocking {
+                            AnalyzeUrl(
+                                mUrl = raw,
+                                source = bookSource,
+                                ruleData = book,
+                                chapter = chapter
+                            ).url
+                        }
+                    }
+                    returnData.setData(
+                        mapOf(
+                            "type" to if (isAudio) "audio" else "video",
+                            "url" to playUrl
+                        )
+                    )
+                }
+            }
         } catch (e: Exception) {
             returnData.setErrorMsg(e.stackTraceStr)
         }

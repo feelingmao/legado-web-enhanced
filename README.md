@@ -118,3 +118,38 @@ https://www.yuque.com/legado/wiki/community
 <a href="#readme">
     <img src="https://img.shields.io/badge/-返回顶部-orange.svg" alt="#" align="right">
 </a>
+
+---
+
+## 本分叉（Web 增强版）说明
+
+- 上游基线：[gedoor/legado](https://github.com/gedoor/legado)，commit `8b87c5a`（本地基线标注 `d2409fa legado build base`）。
+- 许可证：**GPL-3.0**，保留根目录 `LICENSE` 与版权声明；本仓库为基于上游修改的衍生作品。
+- 改动集中在 Web 端：内嵌 HTTP 服务（Kotlin）+ Vue 3 网页前端，把 App 内的能力搬到浏览器。
+
+### 相对上游的 Web 端改动
+
+1. 根路径 `/` 302 跳转到 Vue 版 `/vue/`，老版 `/index.html` 保留。
+2. `GET /tts?text=&voice=&speed=`：返回 `audio/mpeg` 字节流。
+3. 网页"听书"：整章按 700 字切段顺序合成播放。
+4. `GET /media?path=&url=`：音视频流式代理，透传 Range → 206，透传书源 header 绕防盗链。
+5. `GET /getMediaUrl?url=&index=`：按 App 内同样规则解析音视频地址。
+6. 前端音视频播放器（`<audio>` / `<video>`）+ 连续播放（本章播完自动下一章并起播）。
+7. 书架卡片右上角"×"移除书籍（确认框 → `POST /deleteBook`）。
+
+另含既有改动：内置 Edge TTS 引擎（`edge://音色名` 直接合成，无需本地服务）、朗读悬浮窗。
+
+### 构建
+
+- 前端：`modules/web` 下 `npm install`（npmmirror 镜像）→ `npx vite build`，产物同步到 `app/src/main/assets/web/vue/`。
+- APK：JDK 17 + Gradle 8.14.4，`assembleAppDebug`（debug 签名）。
+
+### 已知限制
+
+- 不支持 m3u8 / HLS 分片清单（需引入 hls.js + 改写清单的代理）。
+- 删除书籍仅删数据库记录（书 + 目录），不清理已下载缓存文件。
+- 连续播放依赖浏览器自动播放策略，被拦时需手动点一下。
+- `/media` 与 `/getMediaUrl` 无鉴权，仅适合局域网 / 内网穿透使用。
+- Web 服务默认端口 1122，需在 App 内手动开启"Web 服务"。
+
+> 注：`.github/workflows/legado.jks` 为上游基线自带的测试签名库，口令见上游 `test.yml`，并非本分叉生成的生产密钥。

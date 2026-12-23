@@ -150,6 +150,9 @@
     <string name="audio_play">Play</string>
     <string name="audio_play_t">Playing</string>
     <string name="audio_play_s">Click to open the Playing</string>
+    <string name="audio_next">Next</string>
+    <string name="audio_prev">Previous</string>
+    <string name="audio_stop">Stop</string>
     <string name="audio_pause">Pause</string>
     <string name="text_return">Back</string>
     <string name="refresh">Refresh</string>
@@ -1195,6 +1198,10 @@
     <string name="beta_releaseS_version" translatable="false">正式版</string>
     <string name="stream_read_aloud_audio">流式播放音频</string>
     <string name="stream_read_aloud_audio_summary">即边下边播，网络不好时播放会断断续续，仅TTS源有效</string>
+    <string name="edge_tts_enabled">内置 Edge TTS 在线合成</string>
+    <string name="edge_tts_enabled_summary">启用 edge:// 内置音色的 App 内在线合成（默认开启；关闭时不联网、不出声）</string>
+    <string name="edge_tts_disabled_toast">内置 Edge TTS 已关闭，请在「朗读设置」中开启该开关</string>
+    <string name="edge_tts_turned_off_toast">已关闭内置 Edge TTS，edge 音色已暂停</string>
     <string name="pause_read_aloud_while_phone_calls_title">来电期间暂停朗读</string>
     <string name="pause_read_aloud_while_phone_calls_summary">在通话期间暂停朗读，需要读取手机状态权限</string>
     <string name="read_aloud_read_phone_state_permission_rationale">阅读需要读取手机状态实现来电期间暂停朗读功能</string>

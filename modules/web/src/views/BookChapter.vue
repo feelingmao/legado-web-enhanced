@@ -96,6 +96,7 @@
             :fontSize="fontSize"
             :fontFamily="fontFamily"
             @readedLengthChange="onReadedLengthChange"
+            @mediaEnded="onMediaEnded"
             v-if="showContent"
           />
         </div>
@@ -412,6 +413,17 @@ const toPreChapter = () => {
       type: 'error',
     })
   }
+}
+
+// 有声书连续播放：本章音频播完，自动进下一章并接着播
+const onMediaEnded = () => {
+  const nextIndex = chapterIndex.value + 1
+  if (typeof catalog.value[nextIndex] === 'undefined') {
+    ElMessage({ message: '已是最后一章，连续播放结束', type: 'info' })
+    return
+  }
+  store.mediaPendingAutoplay = true
+  toNextChapter()
 }
 
 let canJump = true
