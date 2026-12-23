@@ -80,6 +80,7 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
                         when (uri) {
                             "/saveBookSource" -> BookSourceController.saveSource(postData)
                             "/saveBookSources" -> BookSourceController.saveSources(postData)
+                            "/saveSearchScope" -> BookSourceController.saveSearchScope(postData)
                             "/deleteBookSources" -> BookSourceController.deleteSources(postData)
                             "/saveBook" -> BookController.saveBook(postData)
                             "/deleteBook" -> BookController.deleteBook(postData)
@@ -103,6 +104,7 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
                     returnData = when (uri) {
                         "/getBookSource" -> BookSourceController.getSource(parameters)
                         "/getBookSources" -> BookSourceController.sources
+                        "/getSearchScope" -> BookSourceController.searchScope
                         "/getBookshelf" -> BookController.bookshelf
                         "/getChapterList" -> BookController.getChapterList(parameters)
                         "/refreshToc" -> BookController.refreshToc(parameters)

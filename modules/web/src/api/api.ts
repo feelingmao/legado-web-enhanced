@@ -106,6 +106,8 @@ const search = (
   searchKey: string,
   onReceive: (data: SeachBook[]) => void,
   onFinish: () => void,
+  /** 书源分组名，为空表示全部启用书源 */
+  group = '',
 ) => {
   const socket = new WebSocket(
     new URL('searchBook', legado_webSocket_entry_point),
@@ -113,7 +115,8 @@ const search = (
   socket.onerror = wsOnError
 
   socket.onopen = () => {
-    socket.send(`{"key":"${searchKey}"}`)
+    // 带上 group 则只在指定分组的书源里搜
+    socket.send(JSON.stringify({ key: searchKey, group }))
   }
   socket.onmessage = event => {
     try {
@@ -138,6 +141,11 @@ const isBookSource = /bookSource/i.test(location.href)
 
 // 源编辑API
 // Http
+const getBookSources = () => ajax.get('getBookSources')
+// 搜索范围（书源分组勾选）：与手机端 App 的“搜索范围”共用同一份配置
+const getSearchScope = () => ajax.get('getSearchScope')
+const saveSearchScope = (scope: string) =>
+  ajax.post<LeagdoApiResponse<string>>('saveSearchScope', { scope })
 const getSources = () =>
   isBookSource ? ajax.get('getBookSources') : ajax.get('getRssSources')
 
@@ -246,6 +254,9 @@ export default {
   saveBook,
   deleteBook,
 
+  getBookSources,
+  getSearchScope,
+  saveSearchScope,
   getSources,
   saveSources,
   saveSource,

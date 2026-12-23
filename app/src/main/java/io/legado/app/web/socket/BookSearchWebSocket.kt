@@ -25,6 +25,8 @@ class BookSearchWebSocket(handshakeRequest: NanoHTTPD.IHTTPSession) :
     SearchModel.CallBack {
 
     private val normalClosure = NanoWSD.WebSocketFrame.CloseCode.NormalClosure
+    // 网页端传了书源分组时，本次搜索只在对应分组的书源里进行
+    private var scopeOverride: SearchScope? = null
     private val searchModel = SearchModel(this, this)
 
     private val SEARCH_FINISH = "Search finish"
@@ -66,6 +68,9 @@ class BookSearchWebSocket(handshakeRequest: NanoHTTPD.IHTTPSession) :
                         close(normalClosure, SEARCH_FINISH, false)
                         return@launch
                     }
+                    val group = searchMap["group"]
+                    scopeOverride =
+                        if (group.isNullOrBlank()) null else SearchScope(group.trim())
                     searchModel.search(System.currentTimeMillis(), key)
                 }
             }
@@ -80,7 +85,8 @@ class BookSearchWebSocket(handshakeRequest: NanoHTTPD.IHTTPSession) :
 
     }
 
-    override fun getSearchScope(): SearchScope = SearchScope(AppConfig.searchScope)
+    override fun getSearchScope(): SearchScope =
+        scopeOverride ?: SearchScope(AppConfig.searchScope)
 
     override fun onSearchStart() {
 

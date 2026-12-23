@@ -7,9 +7,15 @@
   </div>
   <audio ref="audioRef" @ended="onSegmentEnded" @error="onAudioError"></audio>
   <div class="title" data-chapterpos="0" ref="titleRef">{{ title }}</div>
-  <div v-if="mediaType || mediaStatus" class="media-card">
+  <div v-if="mediaType || mediaStatus || externalUrl" class="media-card">
     <div class="media-label">
-      {{ mediaType === 'video' ? '🎬 本章为视频内容' : '🎧 本章为音频内容' }}
+      {{
+        mediaType === 'video'
+          ? '🎬 本章为视频内容'
+          : mediaType === 'audio'
+            ? '🎧 本章为音频内容'
+            : '🎬 本章为 m3u8 流媒体'
+      }}
     </div>
     <audio
       v-if="mediaType === 'audio'"
@@ -31,6 +37,16 @@
       @ended="onMediaEnded"
       @error="onMediaError"
     ></video>
+    <div v-if="externalUrl" class="media-actions">
+      <button class="media-action" @click="openExternal">🌐 在浏览器打开</button>
+      <button class="media-action" @click="copyExternal">
+        {{ copied ? '✓ 已复制' : '📋 复制链接' }}
+      </button>
+    </div>
+    <div v-if="externalUrl" class="media-tip">
+      Chrome 无法直接播 m3u8。可换夸克 / UC / QQ 等支持 HLS
+      的浏览器打开，或用 VLC 播放复制出来的地址。
+    </div>
     <div class="media-foot">
       <button class="media-continuous" @click="toggleContinuous">
         {{ store.mediaContinuous ? '连续播放：开' : '连续播放：关' }}
@@ -325,6 +341,9 @@ const mediaType = ref<'audio' | 'video' | ''>('')
 const mediaUrl = ref('')
 const mediaSrc = ref('')
 const mediaStatus = ref('')
+// m3u8 这类浏览器放不了的流，给出外部打开 / 复制链接的出口
+const externalUrl = ref('')
+const copied = ref(false)
 let mediaFallbackTried = false
 let mediaReqId = 0
 
@@ -339,6 +358,8 @@ const clearMedia = () => {
   mediaType.value = ''
   mediaUrl.value = ''
   mediaSrc.value = ''
+  externalUrl.value = ''
+  copied.value = false
   mediaFallbackTried = false
 }
 
@@ -374,7 +395,9 @@ const loadMedia = async () => {
     if (data.isSuccess && data.data?.url) {
       const { type, url } = data.data
       if (HLS_EXT_PATTERN.test(url)) {
-        mediaStatus.value = '该章节是 m3u8 流媒体，网页端暂不支持'
+        // 浏览器内核放不了 HLS，给外部出口
+        externalUrl.value = url
+        mediaStatus.value = 'm3u8 需要支持 HLS 的浏览器或播放器'
         return
       }
       applyMedia(type, url)
@@ -415,6 +438,33 @@ const visibleContents = computed(() => {
     .map(para => para.replace(url, ''))
     .filter(para => htmlToText(para).length > 0)
 })
+
+/* ---- 浏览器放不了的流：外部打开 / 复制链接 ---- */
+const openExternal = () => {
+  if (!externalUrl.value) return
+  window.open(externalUrl.value, '_blank', 'noopener,noreferrer')
+}
+
+const copyExternal = async () => {
+  const url = externalUrl.value
+  if (!url) return
+  try {
+    await navigator.clipboard.writeText(url)
+    copied.value = true
+    setTimeout(() => (copied.value = false), 1500)
+  } catch {
+    // 非 https 环境浏览器不给剪贴板权限，用兼容方案
+    const input = document.createElement('textarea')
+    input.value = url
+    document.body.appendChild(input)
+    input.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(input)
+    copied.value = ok
+    if (!ok) mediaStatus.value = '复制失败，请长按链接手动复制'
+    else setTimeout(() => (copied.value = false), 1500)
+  }
+}
 
 /* ---- 连续播放：本章播完自动进下一章 ---- */
 const mediaPlayerRef = ref<HTMLAudioElement>()
@@ -571,6 +621,35 @@ p {
   align-items: center;
   gap: 10px;
   margin-top: 8px;
+}
+
+.media-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.media-action {
+  border: 1px solid rgba(64, 128, 255, 0.45);
+  background: rgba(64, 128, 255, 0.1);
+  color: #407fff;
+  font-size: 13px;
+  padding: 6px 14px;
+  border-radius: 8px;
+  cursor: pointer !important;
+  white-space: nowrap;
+
+  &:hover {
+    background: rgba(64, 128, 255, 0.2);
+  }
+}
+
+.media-tip {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #7a8290;
 }
 
 .media-continuous {

@@ -1,5 +1,7 @@
 <template>
   <div :class="{ 'index-wrapper': true, night: isNight, day: !isNight }">
+    <!-- 返回主页（旧版 Legado web 导航页 index.html） -->
+    <a class="home-link" href="/index.html" title="返回主页">⌂ 返回主页</a>
     <div class="navigation-wrapper">
       <div class="navigation-title-wrapper">
         <div class="navigation-title">阅读</div>
@@ -14,6 +16,15 @@
           @keyup.enter="searchBook"
         >
         </el-input>
+        <!-- 书源分组筛选：勾选分组后，书架只显示该分组书籍，搜索也只在该分组书源内进行 -->
+        <div
+          class="group-btn"
+          :class="{ active: !!currentScope }"
+          :title="currentScope || '全部书源'"
+          @click="openGroupDialog"
+        >
+          {{ scopeBtnText }}
+        </div>
       </div>
       <div class="bottom-wrapper">
         <div class="recent-wrapper">
@@ -77,6 +88,49 @@
       ></book-items>
     </div>
   </div>
+    <!-- 书源分组筛选：多选分组，保存到 AppConfig.searchScope，与手机端 App 同源 -->
+    <el-dialog
+      v-model="groupDialogVisible"
+      title="书源分组"
+      width="440px"
+      append-to-body
+      class="group-dialog"
+    >
+      <div class="group-tools">
+        <el-button link type="primary" @click="checkAllGroups">全选</el-button>
+        <el-button link @click="clearAllGroups">清空</el-button>
+        <span class="group-count">
+          已选 {{ groupKeys.length }} / {{ groupOptions.length }}
+        </span>
+      </div>
+      <div class="group-list">
+        <label v-for="g in groupOptions" :key="g" class="group-item">
+          <input type="checkbox" :value="g" v-model="groupKeys" />
+          <span class="group-name">{{ g }}</span>
+        </label>
+        <div v-if="!groupOptions.length" class="group-empty">
+          没有可用分组：请先给「已启用」的书源填上分组
+        </div>
+      </div>
+      <div class="group-tip">
+        当前保存的搜索范围：<b>{{ currentScope || '全部书源' }}</b>
+        <span class="build-tag">build {{ BUILD_TAG }}</span>
+        <br />
+        与手机端 App「搜索范围」共用同一份配置：这里选定后，网页搜索和 App 搜索都只在这些分组内进行。
+      </div>
+      <template #footer>
+        <div class="scope-footer">
+          <el-button link type="primary" @click="applyAllSources">
+            全部书源
+          </el-button>
+          <div class="scope-footer-right">
+            <el-button @click="groupDialogVisible = false">取消</el-button>
+            <el-button type="primary" @click="applyScope">确定</el-button>
+          </div>
+        </div>
+      </template>
+    </el-dialog>
+
 </template>
 
 <script setup lang="ts">
@@ -129,15 +183,138 @@ const books = shallowRef<Book[] | SeachBook[]>([])
 const shelf = computed(() => store.shelf)
 const searchWord = ref('')
 const isSearching = ref(false)
+
+// ===== 书源分组筛选（只做分组，与 App 的 AppConfig.searchScope 同源） =====
+const BUILD_TAG = '122327'
+const currentScope = ref('') // 空=全部书源，"a,b"=多分组
+const groupDialogVisible = ref(false)
+const groupKeys = ref<string[]>([]) // 勾选的分组名
+const groupOptions = ref<string[]>([]) // 可选分组（启用书源的分组）
+// 书源地址 -> 所属分组名列表（书架按分组过滤用，后端只给 url:分组 映射）
+const sourceGroupMap = ref<Record<string, string[]>>({})
+
+const scopeBtnText = computed(() => {
+  const scope = currentScope.value
+  if (!scope) return '全部书源'
+  // 兼容手机端保存的“单书源”scope，按钮上统一显示为“书源”
+  if (scope.includes('::')) return '书源'
+  const count = scope.split(',').filter(Boolean).length
+  return count ? `分组(${count})` : '全部书源'
+})
+
+const openGroupDialog = () => {
+  const scope = currentScope.value
+  groupKeys.value = scope.includes('::')
+    ? []
+    : scope
+        .split(',')
+        .map(item => item.trim())
+        .filter(Boolean)
+  groupDialogVisible.value = true
+}
+const checkAllGroups = () => {
+  groupKeys.value = [...groupOptions.value]
+}
+const clearAllGroups = () => {
+  groupKeys.value = []
+}
+
+/** 一次轻量请求：当前 scope + 分组列表 + 书源→分组映射 */
+const loadScopeData = async () => {
+  try {
+    const res: any = await API.getSearchScope()
+    const payload = res?.data?.data || {}
+    currentScope.value = payload.scope || ''
+    if (Array.isArray(payload.groups)) groupOptions.value = payload.groups
+    const rawMap = payload.groupMap
+    if (rawMap && typeof rawMap === 'object') {
+      const map: Record<string, string[]> = {}
+      Object.keys(rawMap).forEach(url => {
+        const groups = String(rawMap[url] || '')
+          .split(/[,，]/)
+          .map(g => g.trim())
+          .filter(Boolean)
+        if (groups.length) map[url] = groups
+      })
+      sourceGroupMap.value = map
+    }
+  } catch {
+    currentScope.value = ''
+  }
+}
+
+const saveScope = async (scope: string) => {
+  groupDialogVisible.value = false
+  isSearching.value = false
+  searchWord.value = ''
+  try {
+    const res: any = await API.saveSearchScope(scope)
+    const isSuccess = res?.data?.isSuccess === true
+    // 回读后端实际存下的值，避免“看起来成功其实没写进去”
+    let saved = scope
+    try {
+      const check: any = await API.getSearchScope()
+      saved = check?.data?.data?.scope ?? ''
+    } catch {
+      saved = scope
+    }
+    currentScope.value = saved
+    if (!isSuccess) {
+      ElMessage.error(res?.data?.errorMsg || '后端拒绝保存')
+      return
+    }
+    if (saved === scope) {
+      ElMessage.success(
+        scope ? `已保存：${scope.split(',').join(' / ')}` : '已保存：全部书源',
+      )
+    } else {
+      ElMessage.warning(
+        `保存结果不一致：提交「${scope || '全部书源'}」，后端实际是「${saved || '全部书源'}」`,
+      )
+    }
+  } catch (e: any) {
+    currentScope.value = scope
+    ElMessage.error(`保存失败：${e?.message || '网络错误'}`)
+  }
+}
+
+/** 底部「全部书源」 */
+const applyAllSources = () => {
+  saveScope('')
+}
+
+/** 底部「确定」：分组多选 → "a,b" */
+const applyScope = () => {
+  if (!groupKeys.value.length) {
+    ElMessage.warning('没有勾选任何分组，将按「全部书源」保存')
+  }
+  saveScope(groupKeys.value.join(','))
+}
+
+/** 书籍所属分组（按书源的 bookSourceGroup 判断） */
+const bookGroups = (origin?: string) =>
+  (origin && sourceGroupMap.value[origin]) || []
+
+// 按当前分组过滤书架
+const shelfByGroup = computed(() => {
+  const scope = currentScope.value
+  if (!scope) return shelf.value
+  const keys = scope.includes('::') ? [] : scope.split(',').filter(Boolean)
+  if (!keys.length) return shelf.value
+  return shelf.value.filter(book =>
+    bookGroups(book.origin).some(group => keys.includes(group)),
+  )
+})
+
 watchEffect(() => {
   if (isSearching.value && searchWord.value != '') return
   isSearching.value = false
   books.value = []
   if (searchWord.value == '') {
-    books.value = shelf.value
+    books.value = shelfByGroup.value
     return
   }
-  books.value = shelf.value.filter(book => {
+  books.value = shelfByGroup.value.filter(book => {
     return (
       book.name.includes(searchWord.value) ||
       book.author.includes(searchWord.value)
@@ -315,7 +492,10 @@ const loadShelf = async () => {
   await store.loadWebConfig()
   await store.saveBookProgress()
   //确保各种网络情况下同步请求先完成
+  // 搜索范围与书架并行请求，缩短首屏等待
+  const scopeTask = loadScopeData()
   await store.loadBookShelf()
+  await scopeTask
 }
 
 onMounted(() => {
@@ -339,6 +519,61 @@ onMounted(() => {
   display: flex;
   flex-direction: row;
 
+  .search-wrapper {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .search-wrapper {
+    .search-input {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+  .group-btn {
+    flex: 0 0 auto;
+    width: 84px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-sizing: border-box;
+    text-align: center;
+    height: 32px;
+    line-height: 32px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--el-text-color-regular);
+    background: var(--el-fill-color-light);
+    border: 1px solid var(--el-border-color);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    transition: all 0.2s;
+
+    &.active {
+      color: #fff;
+      background: var(--el-color-primary);
+      border-color: var(--el-color-primary);
+    }
+  }
+  .home-link {
+    position: fixed;
+    bottom: 18px;
+    right: 14px;
+    z-index: 999;
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 13px;
+    color: #fff;
+    background: rgba(64, 128, 255, 0.9);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+    text-decoration: none;
+
+    &:active {
+      opacity: 0.75;
+    }
+  }
   .navigation-wrapper {
     width: 260px;
     min-width: 260px;
@@ -512,6 +747,77 @@ onMounted(() => {
 
   :deep(.shelf-wrapper) {
     background-color: #161819;
+  }
+}
+</style>
+<style lang="scss">
+/* 分组弹窗通过 teleport 渲染到 body，需用非 scoped 样式 */
+.group-dialog {
+  .group-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 5px 2px;
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1.4;
+
+    input {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--el-color-primary);
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+  }
+  .group-name {
+    word-break: break-all;
+  }
+  .build-tag {
+    margin-left: 8px;
+    font-size: 11px;
+    opacity: 0.6;
+  }
+  .scope-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .scope-footer-right {
+    display: flex;
+    gap: 8px;
+  }
+  .group-tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .group-count {
+    margin-left: auto;
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+  }
+  .group-list {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    max-height: 320px;
+    overflow-y: auto;
+    padding: 6px 2px;
+  }
+  .group-empty {
+    padding: 16px 0;
+    font-size: 13px;
+    color: var(--el-text-color-secondary);
+  }
+  .group-tip {
+    margin-top: 10px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--el-text-color-secondary);
   }
 }
 </style>
